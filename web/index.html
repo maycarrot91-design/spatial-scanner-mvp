@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<title>Spatial Scanner Live · 实时空间建模</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --panel: rgba(18, 23, 33, 0.86);
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #eef2f7;
+    --muted: #93a1b5;
+    --accent: #3b82f6;
+    --accent-2: #10b981;
+    --danger: #ef4444;
+    --warn: #f59e0b;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+  }
+  #glCanvas {
+    position: fixed; inset: 0; width: 100%; height: 100%; display: block;
+    touch-action: none; background: radial-gradient(circle at 50% 45%, #161d2b 0%, #090c12 100%);
+  }
+  .hud-top {
+    position: fixed; top: max(10px, env(safe-area-inset-top)); left: 10px; right: 10px;
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between;
+    pointer-events: none; z-index: 10;
+  }
+  .pill-group {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; pointer-events: auto;
+  }
+  .pill {
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    padding: 5px 10px; border-radius: 999px; font-size: 12px; line-height: 1.2;
+    display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--muted);
+  }
+  .dot.ok { background: var(--accent-2); box-shadow: 0 0 8px rgba(16,185,129,0.7); }
+  .dot.busy { background: var(--warn); box-shadow: 0 0 8px rgba(245,158,11,0.7); }
+  .dot.err { background: var(--danger); }
+  .stat-val { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .mini-btn {
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    padding: 5px 10px; border-radius: 999px; font-size: 12px; cursor: pointer;
+    backdrop-filter: blur(10px);
+  }
+  .mini-btn.active {
+    background: rgba(16, 185, 129, 0.25); border-color: rgba(16, 185, 129, 0.7); color: #a7f3d0;
+  }
+  .mini-btn:active { transform: scale(0.96); }
+
+  #pipWrap {
+    position: fixed; right: 12px; bottom: calc(88px + env(safe-area-inset-bottom));
+    width: min(36vw, 190px); aspect-ratio: 16 / 9;
+    border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,0.22);
+    background: #000; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    z-index: 12; display: none;
+  }
+  #camVideo { width: 100%; height: 100%; object-fit: cover; display: block; }
+  #pipTag {
+    position: absolute; top: 5px; left: 6px; font-size: 10px; font-weight: 600;
+    background: rgba(0,0,0,0.62); color: #fff; padding: 2px 6px; border-radius: 6px;
+  }
+
+  .hud-bottom {
+    position: fixed; left: 10px; right: 10px; bottom: max(12px, env(safe-area-inset-bottom));
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+    z-index: 15; pointer-events: none;
+  }
+  .controls {
+    pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px;
+    background: var(--panel); border: 1px solid var(--border);
+    backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    padding: 8px 10px; border-radius: 18px; max-width: 100%;
+  }
+  button.btn {
+    border: 1px solid rgba(255,255,255,0.14); background: rgba(255,255,255,0.08);
+    color: var(--text); font-size: 13px; font-weight: 600;
+    padding: 9px 14px; border-radius: 12px; cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+  }
+  button.btn:active { transform: scale(0.96); }
+  button.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.btn.primary { background: var(--accent); border-color: rgba(96,165,250,0.5); }
+  button.btn.success { background: var(--accent-2); border-color: rgba(52,211,153,0.5); color: #041b13; }
+  button.btn.danger { background: rgba(239,68,68,0.2); border-color: rgba(239,68,68,0.45); color: #fecaca; }
+
+  #toast {
+    pointer-events: auto; display: none;
+    background: rgba(16, 24, 39, 0.94); border: 1px solid rgba(59,130,246,0.45);
+    padding: 8px 14px; border-radius: 12px; font-size: 12px; color: var(--text);
+    max-width: min(92vw, 460px); text-align: center;
+  }
+  #toast a { color: #60a5fa; font-weight: 700; text-decoration: underline; }
+  #emptyHint {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    pointer-events: none; z-index: 4; color: rgba(255,255,255,0.48);
+    font-size: 14px; text-align: center; padding: 24px;
+  }
+</style>
+</head>
+<body>
+<canvas id="glCanvas"></canvas>
+
+<div id="emptyHint">等待点云流… 点击下方「开始扫描」或等待移动端推流</div>
+
+<div class="hud-top">
+  <div class="pill-group">
+    <div class="pill"><span id="connDot" class="dot"></span><span id="connText">连接中…</span></div>
+    <div class="pill">模式: <span id="modeVal" class="stat-val">仅预览</span></div>
+  </div>
+  <div class="pill-group">
+    <div class="pill">帧 <span id="frameVal" class="stat-val">0</span></div>
+    <div class="pill">延迟 <span id="latVal" class="stat-val">-</span></div>
+    <div class="pill">点数 <span id="ptsVal" class="stat-val">0</span></div>
+    <button id="btnEco" class="mini-btn" title="扫描时暂停手机端3D下载，专心推流更流畅">省流模式</button>
+    <button id="btnFocus" class="mini-btn" title="居中视角">居中</button>
+    <button id="btnFlipY" class="mini-btn" title="翻转上下方向">翻转Y</button>
+  </div>
+</div>
+
+<div id="pipWrap">
+  <video id="camVideo" playsinline muted autoplay></video>
+  <span id="pipTag">CAM</span>
+</div>
+
+<div class="hud-bottom">
+  <div id="toast"></div>
+  <div class="controls">
+    <button id="btnStart" class="btn primary">开始扫描</button>
+    <button id="btnPause" class="btn" disabled>暂停</button>
+    <button id="btnReset" class="btn danger">重置</button>
+    <button id="btnFinish" class="btn">导出预览 GLB</button>
+    <button id="btnRefine" class="btn success">v9 一键精修</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  const viewerTier = isMobile ? "mobile" : "desktop";
+
+  const canvas = $("glCanvas");
+  const gl = canvas.getContext("webgl2", { antialias: !isMobile, alpha: false });
+  if (!gl) {
+    $("emptyHint").textContent = "当前浏览器不支持 WebGL2";
+    return;
+  }
+
+  // ---------- Toast ----------
+  let toastTimer = null;
+  function showToast(html, timeoutMs = 4500) {
+    const el = $("toast");
+    el.innerHTML = html;
+    el.style.display = "block";
+    if (toastTimer) clearTimeout(toastTimer);
+    if (timeoutMs > 0) {
+      toastTimer = setTimeout(() => { el.style.display = "none"; }, timeoutMs);
+    }
+  }
+
+  function setStatusBadge(cls, text) {
+    $("connDot").className = `dot ${cls}`;
+    $("connText").textContent = text;
+  }
+
+  // ---------- Simple Mat4 Helpers ----------
+  function mat4Perspective(fovy, aspect, near, far) {
+    const f = 1.0 / Math.tan(fovy * 0.5);
+    const nf = 1.0 / (near - far);
+    return new Float32Array([
+      f / aspect, 0, 0, 0,
+      0, f, 0, 0,
+      0, 0, (far + near) * nf, -1,
+      0, 0, 2 * far * near * nf, 0
+    ]);
+  }
+  function mat4LookAt(eye, target, up) {
+    let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+    let zlen = Math.hypot(zx, zy, zz) || 1;
+    zx /= zlen; zy /= zlen; zz /= zlen;
+    let xx = up[1] * zz - up[2] * zy;
+    let xy = up[2] * zx - up[0] * zz;
+    let xz = up[0] * zy - up[1] * zx;
+    let xlen = Math.hypot(xx, xy, xz) || 1;
+    xx /= xlen; xy /= xlen; xz /= xlen;
+    const yx = zy * xz - zz * xy;
+    const yy = zz * xx - zx * xz;
+    const yz = zx * xy - zy * xx;
+    return new Float32Array([
+      xx, yx, zx, 0,
+      xy, yy, zy, 0,
+      xz, yz, zz, 0,
+      -(xx * eye[0] + xy * eye[1] + xz * eye[2]),
+      -(yx * eye[0] + yy * eye[1] + yz * eye[2]),
+      -(zx * eye[0] + zy * eye[1] + zz * eye[2]),
+      1
+    ]);
+  }
+  function mat4Mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        o[c * 4 + r] =
+          a[r] * b[c * 4] +
+          a[4 + r] * b[c * 4 + 1] +
+          a[8 + r] * b[c * 4 + 2] +
+          a[12 + r] * b[c * 4 + 3];
+      }
+    }
+    return o;
+  }
+
+  // ---------- Shaders ----------
+  function compile(type, src) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(sh));
+    }
+    return sh;
+  }
+  function link(vsSrc, fsSrc) {
+    const prog = gl.createProgram();
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      console.error(gl.getProgramInfoLog(prog));
+    }
+    return prog;
+  }
+
+  const ptsProg = link(
+    `#version 300 es
+    layout(location=0) in vec3 aPos;
+    layout(location=1) in vec3 aCol;
+    uniform mat4 uMVP;
+    uniform float uPointSize;
+    uniform float uFlipY;
+    out vec3 vCol;
+    void main() {
+      vec3 p = vec3(aPos.x, aPos.y * uFlipY, aPos.z);
+      gl_Position = uMVP * vec4(p, 1.0);
+      gl_PointSize = clamp(uPointSize / max(gl_Position.w, 0.35), 1.5, 9.0);
+      vCol = aCol;
+    }`,
+    `#version 300 es
+    precision mediump float;
+    in vec3 vCol;
+    out vec4 outCol;
+    void main() {
+      vec2 c = gl_PointCoord - vec2(0.5);
+      if (dot(c, c) > 0.25) discard;
+      outCol = vec4(vCol, 1.0);
+    }`
+  );
+  const ptsLocMVP = gl.getUniformLocation(ptsProg, "uMVP");
+  const ptsLocSize = gl.getUniformLocation(ptsProg, "uPointSize");
+  const ptsLocFlip = gl.getUniformLocation(ptsProg, "uFlipY");
+
+  const lineProg = link(
+    `#version 300 es
+    layout(location=0) in vec3 aPos;
+    uniform mat4 uMVP;
+    uniform float uFlipY;
+    void main() {
+      gl_Position = uMVP * vec4(aPos.x, aPos.y * uFlipY, aPos.z, 1.0);
+    }`,
+    `#version 300 es
+    precision mediump float;
+    uniform vec4 uColor;
+    out vec4 outCol;
+    void main() { outCol = uColor; }`
+  );
+  const lineLocMVP = gl.getUniformLocation(lineProg, "uMVP");
+  const lineLocFlip = gl.getUniformLocation(lineProg, "uFlipY");
+  const lineLocColor = gl.getUniformLocation(lineProg, "uColor");
+
+  // ---------- Buffers ----------
+  const ptsVao = gl.createVertexArray();
+  const ptsPosBuf = gl.createBuffer();
+  const ptsColBuf = gl.createBuffer();
+  gl.bindVertexArray(ptsVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ptsPosBuf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, ptsColBuf);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 0, 0);
+  gl.bindVertexArray(null);
+
+  const camVao = gl.createVertexArray();
+  const camBuf = gl.createBuffer();
+  gl.bindVertexArray(camVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, camBuf);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  const gridVerts = [];
+  const gridSize = 10, gridStep = 1;
+  for (let i = -gridSize; i <= gridSize; i += gridStep) {
+    gridVerts.push(i, 0, -gridSize, i, 0, gridSize);
+    gridVerts.push(-gridSize, 0, i, gridSize, 0, i);
+  }
+  const gridCount = gridVerts.length / 3;
+  const gridVao = gl.createVertexArray();
+  const gridBuf = gl.createBuffer();
+  gl.bindVertexArray(gridVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gridBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(gridVerts), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  // ---------- Scene & On-Demand Render Loop ----------
+  let pointCount = 0;
+  let camCount = 0;
+  let flipY = 1.0;
+  let autoFocused = false;
+  let lastCenter = [0, 0, 0];
+  let lastRadius = 3.0;
+  let ecoMode = false;
+  let rafPending = false;
+
+  const orbit = { yaw: 0.7, pitch: 0.45, dist: 6.0, target: [0, 0, 0] };
+
+  function scheduleRender() {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      renderNow();
+    });
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+    const w = Math.floor(canvas.clientWidth * dpr);
+    const h = Math.floor(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w; canvas.height = h;
+    }
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+
+  function renderNow() {
+    resize();
+    gl.clearColor(0.055, 0.071, 0.102, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+
+    const aspect = canvas.width / Math.max(canvas.height, 1);
+    const cp = Math.cos(orbit.pitch), sp = Math.sin(orbit.pitch);
+    const eye = [
+      orbit.target[0] + orbit.dist * cp * Math.sin(orbit.yaw),
+      orbit.target[1] + orbit.dist * sp,
+      orbit.target[2] + orbit.dist * cp * Math.cos(orbit.yaw),
+    ];
+    const proj = mat4Perspective(52 * Math.PI / 180, aspect, 0.05, 160.0);
+    const view = mat4LookAt(eye, orbit.target, [0, 1, 0]);
+    const mvp = mat4Mul(proj, view);
+
+    gl.useProgram(lineProg);
+    gl.uniformMatrix4fv(lineLocMVP, false, mvp);
+    gl.uniform1f(lineLocFlip, 1.0);
+    gl.uniform4f(lineLocColor, 0.28, 0.34, 0.44, 0.32);
+    gl.bindVertexArray(gridVao);
+    gl.drawArrays(gl.LINES, 0, gridCount);
+
+    if (pointCount > 0) {
+      gl.useProgram(ptsProg);
+      gl.uniformMatrix4fv(ptsLocMVP, false, mvp);
+      const dpr = Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2);
+      gl.uniform1f(ptsLocSize, dpr * (isMobile ? 10.0 : 8.5));
+      gl.uniform1f(ptsLocFlip, flipY);
+      gl.bindVertexArray(ptsVao);
+      gl.drawArrays(gl.POINTS, 0, pointCount);
+    }
+
+    if (camCount >= 2) {
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(lineLocMVP, false, mvp);
+      gl.uniform1f(lineLocFlip, flipY);
+      gl.uniform4f(lineLocColor, 1.0, 0.27, 0.27, 1.0);
+      gl.bindVertexArray(camVao);
+      gl.drawArrays(gl.LINE_STRIP, 0, camCount);
+    }
+  }
+
+  function focusScene() {
+    orbit.target = [lastCenter[0], lastCenter[1] * flipY, lastCenter[2]];
+    orbit.dist = Math.max(1.5, lastRadius * 2.2);
+    scheduleRender();
+  }
+
+  $("btnFocus").onclick = focusScene;
+  $("btnFlipY").onclick = () => {
+    flipY = -flipY;
+    focusScene();
+    showToast(flipY > 0 ? "Y 轴: 标准 (+Y 上)" : "Y 轴: 翻转 (OpenCV -Y 上)", 1800);
+  };
+  $("btnEco").onclick = () => {
+    ecoMode = !ecoMode;
+    $("btnEco").classList.toggle("active", ecoMode);
+    if (ecoMode) {
+      showToast("已开启省流模式：手机暂停下载3D点云，建议在电脑大屏观看", 3200);
+      if (viewerWs && viewerWs.readyState === WebSocket.OPEN) {
+        viewerWs.close(1000, "eco");
+      }
+      $("emptyHint").style.display = "flex";
+      $("emptyHint").textContent = "省流模式中 · 专心推流（关闭省流模式可恢复预览）";
+    } else {
+      $("emptyHint").textContent = "等待点云流… 点击下方「开始扫描」或等待移动端推流";
+      $("emptyHint").style.display = pointCount > 0 ? "none" : "flex";
+      connectViewer();
+      showToast("已恢复本机3D点云预览", 2000);
+    }
+  };
+
+  window.addEventListener("resize", scheduleRender);
+  scheduleRender();
+
+  // ---------- Orbit / Pan / Pinch Controls ----------
+  const pointers = new Map();
+  let lastPinchDist = 0;
+  let lastMid = null;
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, btn: e.button, shift: e.shiftKey });
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    prev.x = e.clientX; prev.y = e.clientY;
+    if (pointers.size === 1) {
+      if (prev.btn === 2 || prev.shift) {
+        panCamera(dx, dy);
+      } else {
+        orbit.yaw -= dx * 0.007;
+        orbit.pitch = Math.max(-1.48, Math.min(1.48, orbit.pitch + dy * 0.007));
+      }
+    } else if (pointers.size === 2) {
+      const arr = Array.from(pointers.values());
+      const d = Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y);
+      const mid = [(arr[0].x + arr[1].x) * 0.5, (arr[0].y + arr[1].y) * 0.5];
+      if (lastPinchDist > 0) {
+        const scale = lastPinchDist / Math.max(d, 1);
+        orbit.dist = Math.max(0.5, Math.min(80, orbit.dist * scale));
+      }
+      if (lastMid) panCamera(mid[0] - lastMid[0], mid[1] - lastMid[1]);
+      lastPinchDist = d;
+      lastMid = mid;
+    }
+    scheduleRender();
+  });
+  function endPtr(e) {
+    pointers.delete(e.pointerId);
+    if (pointers.size < 2) { lastPinchDist = 0; lastMid = null; }
+  }
+  canvas.addEventListener("pointerup", endPtr);
+  canvas.addEventListener("pointercancel", endPtr);
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    orbit.dist = Math.max(0.5, Math.min(80, orbit.dist * Math.exp(e.deltaY * 0.001)));
+    scheduleRender();
+  }, { passive: false });
+
+  function panCamera(dx, dy) {
+    const panSpeed = orbit.dist * 0.0016;
+    const rx = Math.cos(orbit.yaw), rz = -Math.sin(orbit.yaw);
+    orbit.target[0] -= dx * rx * panSpeed;
+    orbit.target[2] -= dx * rz * panSpeed;
+    orbit.target[1] += dy * panSpeed;
+  }
+
+  // ---------- Parse SP3D Binary Packet ----------
+  function handleSP3D(buf) {
+    if (ecoMode || buf.byteLength < 28) return;
+    const dv = new DataView(buf);
+    const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
+    if (magic !== "SP3D") return;
+
+    const nPts = dv.getUint32(4, true);
+    const nCams = dv.getUint32(8, true);
+    const cx = dv.getFloat32(12, true);
+    const cy = dv.getFloat32(16, true);
+    const cz = dv.getFloat32(20, true);
+    const rad = dv.getFloat32(24, true);
+
+    const ptsOffset = 28;
+    const ptsBytes = nPts * 12;
+    const colsOffset = ptsOffset + ptsBytes;
+    const colsBytes = nPts * 3;
+    const camsOffset = colsOffset + colsBytes;
+    const camsBytes = nCams * 12;
+    if (camsOffset + camsBytes > buf.byteLength) return;
+
+    const ptsData = new Float32Array(buf.slice(ptsOffset, ptsOffset + ptsBytes));
+    const colsData = new Uint8Array(buf.slice(colsOffset, colsOffset + colsBytes));
+    const camsData = new Float32Array(buf.slice(camsOffset, camsOffset + camsBytes));
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, ptsPosBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, ptsData, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, ptsColBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, colsData, gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, camBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, camsData, gl.DYNAMIC_DRAW);
+
+    pointCount = nPts;
+    camCount = nCams;
+    lastCenter = [cx, cy, cz];
+    lastRadius = rad || 2.0;
+
+    $("ptsVal").textContent = nPts.toLocaleString();
+    $("emptyHint").style.display = nPts > 0 ? "none" : "flex";
+    if (!autoFocused && nPts > 200) {
+      autoFocused = true;
+      focusScene();
+    } else {
+      scheduleRender();
+    }
+  }
+
+  // ---------- WebSocket Viewer (with Keepalive & Reconnect) ----------
+  const wsProto = location.protocol === "https:" ? "wss://" : "ws://";
+  let viewerWs = null;
+  let viewerReconnectTimer = null;
+
+  function connectViewer() {
+    if (ecoMode) return;
+    if (viewerReconnectTimer) { clearTimeout(viewerReconnectTimer); viewerReconnectTimer = null; }
+    if (viewerWs && (viewerWs.readyState === WebSocket.OPEN || viewerWs.readyState === WebSocket.CONNECTING)) return;
+
+    viewerWs = new WebSocket(`${wsProto}${location.host}/ws/viewer?tier=${viewerTier}`);
+    viewerWs.binaryType = "arraybuffer";
+    viewerWs.onopen = () => {
+      if (!scanning || (ingestWs && ingestWs.readyState === WebSocket.OPEN)) {
+        setStatusBadge("ok", "已连接");
+      }
+    };
+    viewerWs.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) handleSP3D(ev.data);
+    };
+    viewerWs.onclose = () => {
+      if (ecoMode) return;
+      if (!scanning) setStatusBadge("err", "已断开，重连中…");
+      viewerReconnectTimer = setTimeout(connectViewer, 1500);
+    };
+  }
+  connectViewer();
+
+  // ---------- Capture & Ingest (Auto-Reconnect + Backpressure + WakeLock) ----------
+  let ingestWs = null;
+  let ingestReconnectTimer = null;
+  let scanning = false;
+  let paused = false;
+  let mediaStream = null;
+  let captureLoopTimer = null;
+  let wakeLock = null;
+
+  let prevThumb = null;
+  let bestFrame = null;
+  let lastSendTs = 0;
+  let inFlight = false;
+  let inFlightSince = 0;
+  let encodingNow = false;
+
+  const capCanvas = document.createElement("canvas");
+  const capCtx = capCanvas.getContext("2d", { willReadFrequently: true });
+  const thumbCanvas = document.createElement("canvas");
+  thumbCanvas.width = 48; thumbCanvas.height = 27;
+  const thumbCtx = thumbCanvas.getContext("2d", { willReadFrequently: true });
+
+  // 15s keepalive ping on both sockets
+  setInterval(() => {
+    try { if (viewerWs && viewerWs.readyState === WebSocket.OPEN) viewerWs.send("ping"); } catch (_) {}
+    try { if (ingestWs && ingestWs.readyState === WebSocket.OPEN) ingestWs.send("ping"); } catch (_) {}
+  }, 15000);
+
+  function packPacket(headerObj, jpegBuf) {
+    const enc = new TextEncoder().encode(JSON.stringify(headerObj));
+    const out = new Uint8Array(4 + enc.byteLength + jpegBuf.byteLength);
+    new DataView(out.buffer).setUint32(0, enc.byteLength, false);
+    out.set(enc, 4);
+    out.set(new Uint8Array(jpegBuf), 4 + enc.byteLength);
+    return out;
+  }
+
+  function computeMotionAndSharpness(video) {
+    thumbCtx.drawImage(video, 0, 0, 48, 27);
+    const data = thumbCtx.getImageData(0, 0, 48, 27).data;
+    const gray = new Uint8Array(48 * 27);
+    for (let i = 0; i < 48 * 27; i++) {
+      gray[i] = (data[i * 4] * 3 + data[i * 4 + 1] * 6 + data[i * 4 + 2]) / 10;
+    }
+    let sharp = 0;
+    for (let y = 1; y < 26; y++) {
+      for (let x = 1; x < 47; x++) {
+        const idx = y * 48 + x;
+        const lap = Math.abs(4 * gray[idx] - gray[idx - 1] - gray[idx + 1] - gray[idx - 48] - gray[idx + 48]);
+        sharp += lap;
+      }
+    }
+    sharp /= (46 * 25);
+    let diff = 999;
+    if (prevThumb) {
+      diff = 0;
+      for (let i = 0; i < gray.length; i++) diff += Math.abs(gray[i] - prevThumb[i]);
+      diff /= gray.length;
+    }
+    return { gray, sharp, diff };
+  }
+
+  function connectIngestWs(timeoutMs = 5000) {
+    return new Promise((resolve, reject) => {
+      if (ingestReconnectTimer) { clearTimeout(ingestReconnectTimer); ingestReconnectTimer = null; }
+      if (ingestWs && ingestWs.readyState === WebSocket.OPEN) { resolve(); return; }
+
+      let settled = false;
+      const ws = new WebSocket(`${wsProto}${location.host}/ws/ingest`);
+      ingestWs = ws;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { ws.close(); } catch (_) {}
+          reject(new Error("推流连接超时，请检查电脑服务端和 Wi-Fi"));
+        }
+      }, timeoutMs);
+
+      ws.onopen = () => {
+        clearTimeout(timer);
+        inFlight = false;
+        setStatusBadge("ok", "已连接");
+        if (!settled) { settled = true; resolve(); }
+      };
+      ws.onerror = () => {
+        clearTimeout(timer);
+        if (!settled) { settled = true; reject(new Error("推流 WebSocket 连接失败")); }
+      };
+      ws.onclose = () => {
+        clearTimeout(timer);
+        inFlight = false;
+        if (ingestWs === ws) ingestWs = null;
+        if (scanning) {
+          setStatusBadge("busy", "推流重连中…");
+          ingestReconnectTimer = setTimeout(() => {
+            if (scanning) connectIngestWs(5000).catch(() => {});
+          }, 1200);
+        }
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "pong") return;
+          if (msg.type === "ack" || msg.type === "dropped" || msg.type === "error") {
+            inFlight = false;
+          }
+          if (msg.type === "ack") {
+            $("frameVal").textContent = msg.total_frames ?? 0;
+            $("latVal").textContent = msg.latency_ms ? `${Math.round(msg.latency_ms)}ms` : "-";
+            if (msg.mode) $("modeVal").textContent = msg.mode === "posed" ? "AR位姿" : "相机流";
+          } else if (msg.type === "error") {
+            showToast(`推流错误: ${msg.message}`, 3000);
+          }
+        } catch (_) {}
+      };
+    });
+  }
+
+  function scheduleCaptureTick() {
+    if (!scanning) return;
+    captureLoopTimer = setTimeout(captureTick, 120);
+  }
+
+  function captureTick() {
+    captureLoopTimer = null;
+    if (!scanning) return;
+    const vid = $("camVideo");
+    const now = performance.now();
+
+    // Auto-clear stuck in-flight flag after 4s so transient drops never freeze capture
+    if (inFlight && (now - inFlightSince) > 4000) {
+      inFlight = false;
+    }
+
+    if (
+      !paused &&
+      !encodingNow &&
+      !inFlight &&
+      ingestWs &&
+      ingestWs.readyState === WebSocket.OPEN &&
+      ingestWs.bufferedAmount < 200 * 1024 &&
+      vid.videoWidth >= 64
+    ) {
+      const { gray, sharp, diff } = computeMotionAndSharpness(vid);
+      const scale = Math.min(1.0, 640 / vid.videoWidth);
+      const w = Math.round(vid.videoWidth * scale);
+      const h = Math.round(vid.videoHeight * scale);
+      if (capCanvas.width !== w || capCanvas.height !== h) {
+        capCanvas.width = w; capCanvas.height = h;
+      }
+      if (!bestFrame || sharp >= bestFrame.sharp) {
+        capCtx.drawImage(vid, 0, 0, w, h);
+        bestFrame = { sharp, gray, diff };
+      }
+
+      const elapsed = now - lastSendTs;
+      const shouldSend = (lastSendTs === 0) || (elapsed >= 420 && diff >= 2.2) || (elapsed >= 1100 && diff >= 0.8);
+      if (shouldSend && bestFrame) {
+        lastSendTs = now;
+        prevThumb = bestFrame.gray;
+        bestFrame = null;
+        encodingNow = true;
+        capCanvas.toBlob(async (blob) => {
+          try {
+            if (!blob || !scanning || !ingestWs || ingestWs.readyState !== WebSocket.OPEN) return;
+            const buf = await blob.arrayBuffer();
+            const hdr = { pose_convention: "none", timestamp: Date.now() / 1000.0 };
+            inFlight = true;
+            inFlightSince = performance.now();
+            ingestWs.send(packPacket(hdr, buf));
+          } catch (_) {
+            inFlight = false;
+          } finally {
+            encodingNow = false;
+          }
+        }, "image/jpeg", 0.80);
+      }
+    }
+    scheduleCaptureTick();
+  }
+
+  async function requestWakeLock() {
+    try {
+      if ("wakeLock" in navigator) {
+        wakeLock = await navigator.wakeLock.request("screen");
+        wakeLock.addEventListener("release", () => { wakeLock = null; });
+      }
+    } catch (_) {}
+  }
+
+  async function releaseWakeLock() {
+    try {
+      if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (_) {}
+  }
+
+  async function startCameraCapture() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("当前页面非 HTTPS 或浏览器不支持摄像头访问");
+    }
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 640 }, height: { ideal: 360 } },
+      audio: false
+    });
+    const vid = $("camVideo");
+    vid.srcObject = mediaStream;
+    await vid.play();
+    $("pipWrap").style.display = "block";
+    $("pipTag").textContent = "CAMERA";
+    $("modeVal").textContent = "相机流";
+    prevThumb = null;
+    bestFrame = null;
+    lastSendTs = 0;
+    inFlight = false;
+    encodingNow = false;
+  }
+
+  function stopCapture() {
+    scanning = false;
+    paused = false;
+    inFlight = false;
+    encodingNow = false;
+    if (captureLoopTimer) { clearTimeout(captureLoopTimer); captureLoopTimer = null; }
+    if (ingestReconnectTimer) { clearTimeout(ingestReconnectTimer); ingestReconnectTimer = null; }
+    if (ingestWs) { try { ingestWs.close(1000, "stop"); } catch (_) {} ingestWs = null; }
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => t.stop());
+      mediaStream = null;
+    }
+    releaseWakeLock();
+    $("pipWrap").style.display = "none";
+    $("btnStart").textContent = "开始扫描";
+    $("btnPause").disabled = true;
+    $("btnPause").textContent = "暂停";
+    if (!ecoMode && viewerWs && viewerWs.readyState === WebSocket.OPEN) {
+      setStatusBadge("ok", "已连接");
+    }
+  }
+
+  $("btnStart").onclick = async () => {
+    if (scanning) { stopCapture(); return; }
+    try {
+      $("btnStart").disabled = true;
+      showToast("正在打开后置摄像头…", 2500);
+      await startCameraCapture();
+      await connectIngestWs(5000);
+      scanning = true;
+      paused = false;
+      requestWakeLock();
+      $("btnStart").textContent = "停止扫描";
+      $("btnPause").disabled = false;
+      showToast("扫描已启动！缓慢移动手机拍摄房间", 2200);
+      scheduleCaptureTick();
+    } catch (err) {
+      stopCapture();
+      showToast(`启动失败: ${err.message || err}`, 5000);
+    } finally {
+      $("btnStart").disabled = false;
+    }
+  };
+
+  $("btnPause").onclick = () => {
+    if (!scanning) return;
+    paused = !paused;
+    $("btnPause").textContent = paused ? "继续" : "暂停";
+    showToast(paused ? "已暂停采集" : "已恢复采集", 1600);
+  };
+
+  $("btnReset").onclick = async () => {
+    try {
+      const r = await fetch("/api/session/reset", { method: "POST" });
+      if (!r.ok) throw new Error(await r.text());
+      autoFocused = false;
+      inFlight = false;
+      $("frameVal").textContent = "0";
+      $("latVal").textContent = "-";
+      $("ptsVal").textContent = "0";
+      showToast("会话已重置", 2000);
+    } catch (err) {
+      showToast(`重置失败: ${err.message}`, 4000);
+    }
+  };
+
+  $("btnFinish").onclick = async () => {
+    try {
+      $("btnFinish").disabled = true;
+      showToast("正在提取并导出 GLB 网格…", 0);
+      const r = await fetch("/api/session/finish", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || "导出失败");
+      const mb = (data.glb_bytes / (1024 * 1024)).toFixed(2);
+      showToast(
+        `导出成功！${data.triangles.toLocaleString()} 三角面 (${mb} MB) · <a href="${data.glb_url}" download="mesh.glb">下载 mesh.glb</a>`,
+        0
+      );
+    } catch (err) {
+      showToast(`导出失败: ${err.message}`, 5000);
+    } finally {
+      $("btnFinish").disabled = false;
+    }
+  };
+
+  let refinePollTimer = null;
+  async function pollRefineStatus() {
+    try {
+      const r = await fetch("/api/session/refine/status");
+      const d = await r.json();
+      if (d.status === "running") {
+        showToast(`v9 精修中 (${Math.round(d.elapsed_sec)}s): ${d.stage || "处理中…"}`, 0);
+        refinePollTimer = setTimeout(pollRefineStatus, 2000);
+      } else if (d.status === "done") {
+        $("btnRefine").disabled = false;
+        const rep = d.report || {};
+        const info = rep.registered_frames ? `${rep.registered_frames}/${rep.total_frames} 帧 · IQR=${rep.sparse_scale_iqr ?? "-"}` : `${d.elapsed_sec}s`;
+        showToast(
+          `v9 精修完成！(${info}) · <a href="${d.glb_url}" download="mesh_textured.glb">下载精修 GLB</a> · <a href="${d.dollhouse_url}" target="_blank">俯视图</a> · <a href="${d.compare_url}" target="_blank">对比图</a>`,
+          0
+        );
+      } else if (d.status === "error") {
+        $("btnRefine").disabled = false;
+        showToast(`v9 精修失败: ${d.error}`, 8000);
+      } else {
+        $("btnRefine").disabled = false;
+      }
+    } catch (_) {
+      refinePollTimer = setTimeout(pollRefineStatus, 3000);
+    }
+  }
+
+  $("btnRefine").onclick = async () => {
+    if (scanning) stopCapture();
+    try {
+      $("btnRefine").disabled = true;
+      showToast("正在提交 v9 全局精修任务…", 0);
+      const r = await fetch("/api/session/refine", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) throw new Error(data.detail || "启动精修失败");
+      if (refinePollTimer) clearTimeout(refinePollTimer);
+      pollRefineStatus();
+    } catch (err) {
+      $("btnRefine").disabled = false;
+      showToast(`精修启动失败: ${err.message}`, 5000);
+    }
+  };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && scanning) {
+      requestWakeLock();
+      if (!ingestWs || ingestWs.readyState === WebSocket.CLOSED) {
+        connectIngestWs(5000).catch(() => {});
+      }
+      if (!ecoMode) connectViewer();
+    }
+  });
+
+  fetch("/api/status").then((r) => r.json()).then((d) => {
+    if (d.total_frames) $("frameVal").textContent = d.total_frames;
+    if (d.avg_latency_ms) $("latVal").textContent = `${Math.round(d.avg_latency_ms)}ms`;
+    if (d.num_points) $("ptsVal").textContent = d.num_points.toLocaleString();
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# Personal videos, live scans, reconstructed meshes, renders
+data/
+
+# Local self-signed TLS certificates and private keys
+certs/
+
+# External third-party repositories (clone separately)
+third_party/
+
+# Android Studio / Gradle local caches and build artifacts
+mobile/android-arcore/.gradle/
+mobile/android-arcore/.idea/
+mobile/android-arcore/build/
+mobile/android-arcore/app/build/
+mobile/android-arcore/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
